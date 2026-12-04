@@ -119,20 +119,20 @@
         <!-- Surface 專屬說明與透明度滑桿 (僅在選擇 Surface 時顯示) -->
         <div id="surface-options-row" class="hidden col-span-2 pt-1.5 border-t border-slate-800/80 space-y-2">
           <div class="flex items-center justify-between bg-slate-950/70 px-2 py-1.5 rounded-lg border border-slate-800">
-            <span class="text-[11px] text-slate-300">表面配色（靜電電荷）</span>
+            <span class="text-[11px] text-slate-300">PyMOL 靜電勢表面</span>
             <div class="flex items-center space-x-1.5 text-[10px] font-mono-vmd">
               <span class="text-red-400 font-bold">- 負</span>
-              <span class="w-12 h-2 rounded-sm inline-block" style="background: linear-gradient(90deg, #ff2222 0%, #ffffff 50%, #2255ff 100%);"></span>
+              <span class="w-12 h-2 rounded-sm inline-block" style="background: linear-gradient(90deg, #ff0000 0%, #ffffff 50%, #0000ff 100%);"></span>
               <span class="text-blue-400 font-bold">+ 正</span>
             </div>
           </div>
 
           <div>
             <div class="flex items-center justify-between text-[11px] text-slate-400 mb-1">
-              <span>表面不透明度 (觀察口袋內小分子)</span>
-              <span id="surface-opacity-val" class="font-mono-vmd text-cyan-300">85%</span>
+              <span>表面不透明度 (100% 最接近 PyMOL)</span>
+              <span id="surface-opacity-val" class="font-mono-vmd text-cyan-300">100%</span>
             </div>
-            <input id="surface-opacity-slider" type="range" min="0.2" max="1" step="0.05" value="0.85" class="w-full h-1.5 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-cyan-400">
+            <input id="surface-opacity-slider" type="range" min="0.2" max="1" step="0.05" value="1.0" class="w-full h-1.5 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-cyan-400">
           </div>
         </div>
 
@@ -152,7 +152,7 @@
     <!-- 小分子狀態提示 -->
     <div class="mt-2.5 px-2.5 py-2 bg-slate-900/40 rounded-xl border border-slate-800/80 flex items-center justify-between text-[11px]">
       <span class="text-slate-400">小分子 (Compound / Ligand)</span>
-      <span class="font-mono-vmd text-emerald-400 font-semibold">固定 Stick (CPK)</span>
+      <span class="font-mono-vmd text-emerald-400 font-semibold">固定 Stick (PyMOL 綠碳)</span>
     </div>
   </div>
 
@@ -170,11 +170,12 @@
       component: null,
       protStyle: 'cartoon',
       protColor: 'pymol_ss',
-      surfaceOpacity: 0.85,
+      surfaceOpacity: 1.0,
       ssMode: 'dssp',
       arrowsOn: true,
       origSS: null,
       ssSchemeIds: null,
+      ligandSchemeId: null,
       strandT: new Map(),
       atomElectrostaticColor: new Map()
     };
@@ -217,7 +218,7 @@
       return { colorScheme: colorVal };
     }
 
-    // PyMOL 風格二級結構與表面電荷配色方案
+    // PyMOL 風格二級結構、表面電荷與小分子亮綠碳配色方案
     function registerCustomColorSchemes() {
       const rgb = c => [(c >> 16) & 255, (c >> 8) & 255, c & 255];
       const toInt = v => (Math.round(v[0]) << 16) | (Math.round(v[1]) << 8) | Math.round(v[2]);
@@ -239,7 +240,7 @@
         };
       };
 
-      // PyMOL 紅-白-藍 靜電電荷配色方案
+      // PyMOL 紅-白-藍 靜電電荷配色方案（含口袋凹槽 AO 陰影）
       const pymolElectrostatic = function () {
         this.atomColor = function (atom) {
           const c = appState.atomElectrostaticColor.get(atom.index);
@@ -247,13 +248,30 @@
         };
       };
 
+      // PyMOL 預設小分子配色：碳原子為鮮明綠色 (#22e042)，其餘維持標準 CPK
+      const pymolLigand = function () {
+        this.atomColor = function (atom) {
+          const el = (atom.element || '').trim().toUpperCase();
+          if (el === 'C') return 0x22e042;
+          if (el === 'N') return 0x2563eb;
+          if (el === 'O') return 0xff2222;
+          if (el === 'S') return 0xfacc15;
+          if (el === 'P') return 0xf97316;
+          if (el === 'F' || el === 'CL') return 0x10b981;
+          if (el === 'BR') return 0x991b1b;
+          if (el === 'I') return 0x7e22ce;
+          return 0xffffff;
+        };
+      };
+
       appState.ssSchemeIds = {
         pymol_ss: NGL.ColormakerRegistry.addScheme(makeSS(0xFF0000, 0xFFFF00, 0x00E000), 'pymol_ss'),
         pymol_elec: NGL.ColormakerRegistry.addScheme(pymolElectrostatic, 'pymol_elec')
       };
+      appState.ligandSchemeId = NGL.ColormakerRegistry.addScheme(pymolLigand, 'pymol_ligand');
     }
 
-    // 計算每個原子的局域靜電勢並映射為 PyMOL 紅 (-1) -> 白 (0) -> 藍 (+1)
+    // 計算每個原子的局域靜電勢 + 凹槽陰影 (AO)，高度還原 PyMOL 真空靜電表面質感
     function computeElectrostaticSurfaceColors(structure) {
       const colorMap = new Map();
       const sources = [];
@@ -268,27 +286,36 @@
 
         atoms.push({ idx: a.index, x: a.x, y: a.y, z: a.z });
 
-        // 指派部分電荷 (pH 7.4 生理條件)
+        // 指派部分電荷（貼近 PyMOL vacuum electrostatics 的電荷權重）
         let q = 0;
         if (rn === 'ARG') {
-          if (an === 'NH1' || an === 'NH2') q = 0.45;
-          else if (an === 'NE') q = 0.25;
+          if (an === 'NH1' || an === 'NH2') q = 0.55;
+          else if (an === 'NE') q = 0.35;
+          else if (an === 'CZ') q = 0.25;
         } else if (rn === 'LYS') {
-          if (an === 'NZ') q = 1.0;
+          if (an === 'NZ') q = 1.15;
+          else if (an === 'CE') q = 0.2;
         } else if (rn === 'HIP') {
-          if (an === 'ND1' || an === 'NE2') q = 0.5;
+          if (an === 'ND1' || an === 'NE2') q = 0.6;
         } else if (rn === 'HIS' || rn === 'HID' || rn === 'HIE') {
-          if (an === 'ND1' || an === 'NE2') q = 0.15;
+          if (an === 'ND1' || an === 'NE2') q = 0.22;
         } else if (rn === 'ASP') {
-          if (an === 'OD1' || an === 'OD2') q = -0.55;
+          if (an === 'OD1' || an === 'OD2') q = -0.65;
+          else if (an === 'CG') q = -0.2;
         } else if (rn === 'GLU') {
-          if (an === 'OE1' || an === 'OE2') q = -0.55;
+          if (an === 'OE1' || an === 'OE2') q = -0.65;
+          else if (an === 'CD') q = -0.2;
         } else if (rn === 'CYM') {
-          if (an === 'SG') q = -0.8;
+          if (an === 'SG') q = -0.9;
+        } else if (rn === 'GLN' || rn === 'ASN') {
+          if (an === 'OE1' || an === 'OD1') q = -0.28;
+          else if (an === 'NE2' || an === 'ND2') q = 0.28;
+        } else if (rn === 'SER' || rn === 'THR' || rn === 'TYR') {
+          if (an === 'OG' || an === 'OG1' || an === 'OH') q = -0.22;
         } else if (an === 'O' || an === 'OXT') {
-          q = an === 'OXT' ? -0.6 : -0.18; // 主鏈羰基微弱負電性
+          q = an === 'OXT' ? -0.75 : -0.24;
         } else if (an === 'N') {
-          q = 0.15; // 主鏈醯胺微弱正電性
+          q = 0.22;
         }
 
         if (q !== 0) {
@@ -296,14 +323,16 @@
         }
       });
 
-      // 結合距離衰減 (1/r) 與局部屏蔽效應計算表面電位，呈現平滑紅白藍分布
-      const cutoff = 11.0;
+      const cutoff = 12.0;
       const cutoffSq = cutoff * cutoff;
-      const scaleFactor = 1.45; // 控制飽和度使正負電區鮮明、中性區保持純白
+      const aoRadiusSq = 6.5 * 6.5;
+      const scaleFactor = 1.85; // 提高飽和高對比度（深藍/深紅/亮白）
 
       for (let i = 0; i < atoms.length; i++) {
         const at = atoms[i];
         let pot = 0;
+
+        // 1. 計算靜電勢
         for (let j = 0; j < sources.length; j++) {
           const s = sources[j];
           const dx = at.x - s.x;
@@ -311,25 +340,48 @@
           const dz = at.z - s.z;
           const d2 = dx * dx + dy * dy + dz * dz;
           if (d2 < cutoffSq) {
-            const d = Math.sqrt(d2) + 1.1; // 軟化核心避免單點奇異值
+            const d = Math.sqrt(d2) + 0.95;
             pot += s.q / d;
           }
         }
 
-        // 映射至 [-1, 1]：負值 -> 紅 (0xFF2222)，0 -> 白 (0xFFFFFF)，正值 -> 藍 (0x2255FF)
-        const v = Math.max(-1, Math.min(1, pot * scaleFactor));
+        // 2. 計算局部重原子擁擠度（模擬 PyMOL 口袋/溝槽陰影 Ambient Occlusion）
+        let neighbors = 0;
+        for (let k = 0; k < atoms.length; k++) {
+          const other = atoms[k];
+          const dx = at.x - other.x;
+          const dy = at.y - other.y;
+          const dz = at.z - other.z;
+          if (dx * dx + dy * dy + dz * dz < aoRadiusSq) {
+            neighbors++;
+          }
+        }
+        // 鄰近原子越多（位於口袋深處），遮蔽陰影越深（亮度係數 0.62 ~ 1.0）
+        const occlusion = Math.min(1.0, Math.max(0.0, (neighbors - 18) / 42));
+        const shade = 1.0 - occlusion * 0.36;
+
+        // 3. 映射至 PyMOL 高飽和度 紅 (#FF0000) <-> 白 (#FFFFFF) <-> 藍 (#0000FF)
+        const raw = pot * scaleFactor;
+        const v = Math.tanh(raw * 0.85); // 平滑過渡且高電荷區飽和
+
         let r, g, b;
         if (v < 0) {
-          const t = -v; // 0 (白) -> 1 (紅)
+          const t = -v;
           r = 255;
-          g = Math.round(255 * (1 - t * 0.87));
-          b = Math.round(255 * (1 - t * 0.87));
+          g = Math.round(255 * (1 - t));
+          b = Math.round(255 * (1 - t));
         } else {
-          const t = v; // 0 (白) -> 1 (藍)
-          r = Math.round(255 * (1 - t * 0.87));
-          g = Math.round(255 * (1 - t * 0.67));
+          const t = v;
+          r = Math.round(255 * (1 - t));
+          g = Math.round(255 * (1 - t * 0.92));
           b = 255;
         }
+
+        // 套用口袋立體陰影
+        r = Math.round(r * shade);
+        g = Math.round(g * shade);
+        b = Math.round(b * shade);
+
         colorMap.set(at.idx, (r << 16) | (g << 8) | b);
       }
 
@@ -526,7 +578,7 @@
       computeStrandEnds();
     }
 
-    // 套用所有表示法（蛋白質可切換樣式，Surface 固定為 PyMOL 靜電勢紅白藍，小分子保持 Stick）
+    // 套用所有表示法（Surface 貼近 PyMOL 質感，小分子固定 Stick，鋅離子縮小比例）
     function applyAllRepresentations() {
       if (!appState.component) return;
       appState.component.removeAllRepresentations();
@@ -554,30 +606,38 @@
           multipleBond: 'off'
         });
       } else if (pRep === 'surface') {
-        // Surface 固定使用 PyMOL 靜電勢（紅/白/藍）配色
+        // PyMOL 風格高光平滑靜電勢表面
         appState.component.addRepresentation('surface', {
           sele: protSele,
           colorScheme: appState.ssSchemeIds.pymol_elec,
           surfaceType: 'ms',
+          probeRadius: 1.4,
+          scaleFactor: 2.0,
+          smooth: 2,
+          roughness: 0.35,
+          metalness: 0.05,
           opacity: appState.surfaceOpacity,
           side: 'front',
           useWorker: false
         });
       }
 
-      // 2. 小分子 (Compound / Ligand)：固定保持 Stick (Licorice) 狀態
+      // 2. 小分子 (Compound / Ligand)：固定保持 Stick 狀態，採用 PyMOL 亮綠碳骨架 + CPK 雜原子
       appState.component.addRepresentation('licorice', {
         sele: 'not protein and not nucleic and not water and not ion and not hydrogen and not (_ZN or :ZN or [ZN] or zinc)',
-        colorScheme: 'element',
-        radius: 0.25,
+        colorScheme: appState.ligandSchemeId,
+        radius: 0.23,
         multipleBond: 'symmetric'
       });
 
-      // 3. 鋅離子 (若結構內有 Zn)
+      // 3. 鋅離子：使用固定物理離子半徑 (0.75 Å)，避免在表面模式下變成巨球
       appState.component.addRepresentation('spacefill', {
         sele: '_ZN or :ZN or [ZN] or zinc',
-        color: '#94a3b8',
-        scale: 0.35
+        color: '#64748b',
+        radiusType: 'size',
+        radius: 0.75,
+        roughness: 0.3,
+        metalness: 0.35
       });
     }
 
@@ -679,7 +739,6 @@
           dom.surfaceOptionsRow.classList.remove('hidden');
           dom.ssOptionsRow.classList.add('hidden');
           dom.proteinColorSelect.disabled = true;
-          // 視覺上提示顏色已固定為靜電電荷
           if (!dom.proteinColorSelect.querySelector('option[value="fixed_elec"]')) {
             const opt = document.createElement('option');
             opt.value = 'fixed_elec';
@@ -735,14 +794,14 @@
         backgroundColor: '#0b0f19',
         cameraType: 'perspective',
         ambientColor: 0xffffff,
-        ambientIntensity: 0.55,
+        ambientIntensity: 0.35,
         lightColor: 0xffffff,
-        lightIntensity: 0.95,
+        lightIntensity: 1.15,
         clipNear: 0,
         clipFar: 100,
         fogNear: 100,
         fogFar: 100,
-        sampleLevel: 0
+        sampleLevel: 1
       });
 
       window.addEventListener('resize', () => appState.stage.handleResize());
