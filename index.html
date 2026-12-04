@@ -105,7 +105,7 @@
         </div>
         <div>
           <label class="block text-[11px] text-slate-400 mb-1">顏色</label>
-          <select id="protein-color-select" class="w-full bg-slate-800 border border-slate-700 text-slate-200 text-xs rounded-lg px-2 py-1 focus:outline-none">
+          <select id="protein-color-select" class="w-full bg-slate-800 border border-slate-700 text-slate-200 text-xs rounded-lg px-2 py-1 focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed">
             <option value="pymol_ss" selected>二級結構（Helix 紅 / Sheet 黃 / Loop 綠）</option>
             <option value="element">Element CPK</option>
             <option value="residueindex">漸層彩虹 (Rainbow)</option>
@@ -116,16 +116,27 @@
           </select>
         </div>
 
-        <!-- Surface 透明度滑桿 (僅在選擇 Surface 時顯示) -->
-        <div id="surface-opacity-row" class="hidden col-span-2 pt-1 border-t border-slate-800/80">
-          <div class="flex items-center justify-between text-[11px] text-slate-400 mb-1">
-            <span>表面不透明度 (方便觀察口袋內小分子)</span>
-            <span id="surface-opacity-val" class="font-mono-vmd text-cyan-300">85%</span>
+        <!-- Surface 專屬說明與透明度滑桿 (僅在選擇 Surface 時顯示) -->
+        <div id="surface-options-row" class="hidden col-span-2 pt-1.5 border-t border-slate-800/80 space-y-2">
+          <div class="flex items-center justify-between bg-slate-950/70 px-2 py-1.5 rounded-lg border border-slate-800">
+            <span class="text-[11px] text-slate-300">表面配色（靜電電荷）</span>
+            <div class="flex items-center space-x-1.5 text-[10px] font-mono-vmd">
+              <span class="text-red-400 font-bold">- 負</span>
+              <span class="w-12 h-2 rounded-sm inline-block" style="background: linear-gradient(90deg, #ff2222 0%, #ffffff 50%, #2255ff 100%);"></span>
+              <span class="text-blue-400 font-bold">+ 正</span>
+            </div>
           </div>
-          <input id="surface-opacity-slider" type="range" min="0.2" max="1" step="0.05" value="0.85" class="w-full h-1.5 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-cyan-400">
+
+          <div>
+            <div class="flex items-center justify-between text-[11px] text-slate-400 mb-1">
+              <span>表面不透明度 (觀察口袋內小分子)</span>
+              <span id="surface-opacity-val" class="font-mono-vmd text-cyan-300">85%</span>
+            </div>
+            <input id="surface-opacity-slider" type="range" min="0.2" max="1" step="0.05" value="0.85" class="w-full h-1.5 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-cyan-400">
+          </div>
         </div>
 
-        <div class="col-span-2 pt-1 border-t border-slate-800/80">
+        <div id="ss-options-row" class="col-span-2 pt-1 border-t border-slate-800/80">
           <label class="block text-[11px] text-slate-400 mb-1">二級結構判定</label>
           <select id="ss-mode-select" class="w-full bg-slate-800 border border-slate-700 text-slate-200 text-xs rounded-lg px-2 py-1 focus:outline-none">
             <option value="dssp" selected>重新計算 (Kabsch-Sander DSSP)</option>
@@ -164,7 +175,8 @@
       arrowsOn: true,
       origSS: null,
       ssSchemeIds: null,
-      strandT: new Map()
+      strandT: new Map(),
+      atomElectrostaticColor: new Map()
     };
 
     lucide.createIcons();
@@ -179,9 +191,10 @@
       btnCloseRep: document.getElementById('btn-close-rep'),
       proteinStyleSelect: document.getElementById('protein-style-select'),
       proteinColorSelect: document.getElementById('protein-color-select'),
-      surfaceOpacityRow: document.getElementById('surface-opacity-row'),
+      surfaceOptionsRow: document.getElementById('surface-options-row'),
       surfaceOpacitySlider: document.getElementById('surface-opacity-slider'),
       surfaceOpacityVal: document.getElementById('surface-opacity-val'),
+      ssOptionsRow: document.getElementById('ss-options-row'),
       ssModeSelect: document.getElementById('ss-mode-select'),
       arrowToggle: document.getElementById('arrow-toggle')
     };
@@ -204,7 +217,7 @@
       return { colorScheme: colorVal };
     }
 
-    // PyMOL 風格二級結構配色方案
+    // PyMOL 風格二級結構與表面電荷配色方案
     function registerCustomColorSchemes() {
       const rgb = c => [(c >> 16) & 255, (c >> 8) & 255, c & 255];
       const toInt = v => (Math.round(v[0]) << 16) | (Math.round(v[1]) << 8) | Math.round(v[2]);
@@ -226,9 +239,101 @@
         };
       };
 
-      appState.ssSchemeIds = {
-        pymol_ss: NGL.ColormakerRegistry.addScheme(makeSS(0xFF0000, 0xFFFF00, 0x00E000), 'pymol_ss')
+      // PyMOL 紅-白-藍 靜電電荷配色方案
+      const pymolElectrostatic = function () {
+        this.atomColor = function (atom) {
+          const c = appState.atomElectrostaticColor.get(atom.index);
+          return c !== undefined ? c : 0xFFFFFF;
+        };
       };
+
+      appState.ssSchemeIds = {
+        pymol_ss: NGL.ColormakerRegistry.addScheme(makeSS(0xFF0000, 0xFFFF00, 0x00E000), 'pymol_ss'),
+        pymol_elec: NGL.ColormakerRegistry.addScheme(pymolElectrostatic, 'pymol_elec')
+      };
+    }
+
+    // 計算每個原子的局域靜電勢並映射為 PyMOL 紅 (-1) -> 白 (0) -> 藍 (+1)
+    function computeElectrostaticSurfaceColors(structure) {
+      const colorMap = new Map();
+      const sources = [];
+      const atoms = [];
+
+      structure.eachAtom(a => {
+        if (!a.isProtein()) return;
+        const rn = (a.resname || '').trim().toUpperCase();
+        const an = (a.atomname || '').trim().toUpperCase();
+        const el = (a.element || '').trim().toUpperCase();
+        if (el === 'H') return;
+
+        atoms.push({ idx: a.index, x: a.x, y: a.y, z: a.z });
+
+        // 指派部分電荷 (pH 7.4 生理條件)
+        let q = 0;
+        if (rn === 'ARG') {
+          if (an === 'NH1' || an === 'NH2') q = 0.45;
+          else if (an === 'NE') q = 0.25;
+        } else if (rn === 'LYS') {
+          if (an === 'NZ') q = 1.0;
+        } else if (rn === 'HIP') {
+          if (an === 'ND1' || an === 'NE2') q = 0.5;
+        } else if (rn === 'HIS' || rn === 'HID' || rn === 'HIE') {
+          if (an === 'ND1' || an === 'NE2') q = 0.15;
+        } else if (rn === 'ASP') {
+          if (an === 'OD1' || an === 'OD2') q = -0.55;
+        } else if (rn === 'GLU') {
+          if (an === 'OE1' || an === 'OE2') q = -0.55;
+        } else if (rn === 'CYM') {
+          if (an === 'SG') q = -0.8;
+        } else if (an === 'O' || an === 'OXT') {
+          q = an === 'OXT' ? -0.6 : -0.18; // 主鏈羰基微弱負電性
+        } else if (an === 'N') {
+          q = 0.15; // 主鏈醯胺微弱正電性
+        }
+
+        if (q !== 0) {
+          sources.push({ x: a.x, y: a.y, z: a.z, q });
+        }
+      });
+
+      // 結合距離衰減 (1/r) 與局部屏蔽效應計算表面電位，呈現平滑紅白藍分布
+      const cutoff = 11.0;
+      const cutoffSq = cutoff * cutoff;
+      const scaleFactor = 1.45; // 控制飽和度使正負電區鮮明、中性區保持純白
+
+      for (let i = 0; i < atoms.length; i++) {
+        const at = atoms[i];
+        let pot = 0;
+        for (let j = 0; j < sources.length; j++) {
+          const s = sources[j];
+          const dx = at.x - s.x;
+          const dy = at.y - s.y;
+          const dz = at.z - s.z;
+          const d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 < cutoffSq) {
+            const d = Math.sqrt(d2) + 1.1; // 軟化核心避免單點奇異值
+            pot += s.q / d;
+          }
+        }
+
+        // 映射至 [-1, 1]：負值 -> 紅 (0xFF2222)，0 -> 白 (0xFFFFFF)，正值 -> 藍 (0x2255FF)
+        const v = Math.max(-1, Math.min(1, pot * scaleFactor));
+        let r, g, b;
+        if (v < 0) {
+          const t = -v; // 0 (白) -> 1 (紅)
+          r = 255;
+          g = Math.round(255 * (1 - t * 0.87));
+          b = Math.round(255 * (1 - t * 0.87));
+        } else {
+          const t = v; // 0 (白) -> 1 (藍)
+          r = Math.round(255 * (1 - t * 0.87));
+          g = Math.round(255 * (1 - t * 0.67));
+          b = 255;
+        }
+        colorMap.set(at.idx, (r << 16) | (g << 8) | b);
+      }
+
+      appState.atomElectrostaticColor = colorMap;
     }
 
     function computeStrandEnds() {
@@ -421,7 +526,7 @@
       computeStrandEnds();
     }
 
-    // 套用所有表示法（蛋白質可切換樣式，小分子保持 Stick）
+    // 套用所有表示法（蛋白質可切換樣式，Surface 固定為 PyMOL 靜電勢紅白藍，小分子保持 Stick）
     function applyAllRepresentations() {
       if (!appState.component) return;
       appState.component.removeAllRepresentations();
@@ -449,16 +554,18 @@
           multipleBond: 'off'
         });
       } else if (pRep === 'surface') {
+        // Surface 固定使用 PyMOL 靜電勢（紅/白/藍）配色
         appState.component.addRepresentation('surface', {
           sele: protSele,
-          ...pColorParams,
+          colorScheme: appState.ssSchemeIds.pymol_elec,
           surfaceType: 'ms',
           opacity: appState.surfaceOpacity,
-          side: 'front'
+          side: 'front',
+          useWorker: false
         });
       }
 
-      // 2. 小分子 (Compound / Ligand)：排除蛋白質、水、離子與核酸後，固定保持 Stick (Licorice) 狀態
+      // 2. 小分子 (Compound / Ligand)：固定保持 Stick (Licorice) 狀態
       appState.component.addRepresentation('licorice', {
         sele: 'not protein and not nucleic and not water and not ion and not hydrogen and not (_ZN or :ZN or [ZN] or zinc)',
         colorScheme: 'element',
@@ -485,6 +592,9 @@
         });
         appState.component = comp;
         appState.origSS = null;
+
+        // 計算靜電勢顏色表（保留原始 CYM / HIP / HIE / HID 質子化電荷資訊後再正規化殘基名稱）
+        computeElectrostaticSurfaceColors(comp.structure);
 
         comp.structure.eachResidue(r => {
           const rn = (r.resname || '').trim().toUpperCase();
@@ -563,10 +673,27 @@
 
       dom.proteinStyleSelect.addEventListener('change', (e) => {
         appState.protStyle = e.target.value;
-        if (appState.protStyle === 'surface') {
-          dom.surfaceOpacityRow.classList.remove('hidden');
+        const isSurface = (appState.protStyle === 'surface');
+
+        if (isSurface) {
+          dom.surfaceOptionsRow.classList.remove('hidden');
+          dom.ssOptionsRow.classList.add('hidden');
+          dom.proteinColorSelect.disabled = true;
+          // 視覺上提示顏色已固定為靜電電荷
+          if (!dom.proteinColorSelect.querySelector('option[value="fixed_elec"]')) {
+            const opt = document.createElement('option');
+            opt.value = 'fixed_elec';
+            opt.textContent = '固定：靜電電荷 (紅/白/藍)';
+            dom.proteinColorSelect.appendChild(opt);
+          }
+          dom.proteinColorSelect.value = 'fixed_elec';
         } else {
-          dom.surfaceOpacityRow.classList.add('hidden');
+          dom.surfaceOptionsRow.classList.add('hidden');
+          dom.ssOptionsRow.classList.remove('hidden');
+          dom.proteinColorSelect.disabled = false;
+          const fixedOpt = dom.proteinColorSelect.querySelector('option[value="fixed_elec"]');
+          if (fixedOpt) fixedOpt.remove();
+          dom.proteinColorSelect.value = appState.protColor;
         }
         applyAllRepresentations();
       });
@@ -578,6 +705,7 @@
       });
 
       dom.proteinColorSelect.addEventListener('change', (e) => {
+        if (e.target.value === 'fixed_elec') return;
         appState.protColor = e.target.value;
         applyAllRepresentations();
       });
