@@ -11,17 +11,43 @@
   <script src="https://cdn.jsdelivr.net/npm/ngl@2.0.0-dev.37/dist/ngl.js"></script>
 
   <style>
+    @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Noto+Sans+TC:wght@400;500;700&display=swap');
+
+    :root {
+      --vmd-bg: #0b0f19;
+      --vmd-panel: rgba(18, 24, 38, 0.94);
+      --vmd-border: rgba(56, 189, 248, 0.28);
+    }
+
     html, body {
       margin: 0;
       padding: 0;
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background-color: #0b0f19;
+      background-color: var(--vmd-bg);
       color: #e2e8f0;
       user-select: none;
+      -webkit-user-select: none;
       touch-action: none;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-family: 'Noto Sans TC', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    .font-mono-vmd {
+      font-family: 'JetBrains Mono', monospace;
+    }
+
+    .vmd-panel {
+      background: var(--vmd-panel);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid var(--vmd-border);
+      box-shadow: 0 10px 30px 0 rgba(0, 0, 0, 0.55);
+    }
+
+    option {
+      background-color: #1e293b;
+      color: #f1f5f9;
     }
   </style>
 </head>
@@ -30,25 +56,100 @@
   <!-- 3D 渲染視窗 -->
   <div id="viewport" class="w-full h-full absolute inset-0 cursor-grab active:cursor-grabbing"></div>
 
-  <!-- 頂部結構選單與重設視角 -->
-  <header class="absolute top-3 left-3 right-3 z-20 flex items-center justify-between pointer-events-none">
-    <div class="bg-slate-900/90 backdrop-blur-md border border-slate-700/80 rounded-xl px-3 py-1.5 flex items-center space-x-2 pointer-events-auto shadow-lg max-w-sm w-full">
+  <!-- 頂部結構選單與功能鍵 -->
+  <header class="absolute top-3 left-3 right-3 z-20 flex items-center justify-between gap-2 pointer-events-none">
+    <!-- 左側檔案選單 -->
+    <div class="vmd-panel rounded-xl px-3 py-1.5 flex items-center space-x-2 pointer-events-auto shadow-lg max-w-sm w-full min-w-0">
       <i data-lucide="file" class="w-4 h-4 text-cyan-400 shrink-0"></i>
-      <select id="file-selector" class="bg-slate-800 border border-slate-700 text-cyan-200 text-xs rounded-lg px-2 py-1 w-full truncate focus:outline-none">
+      <select id="file-selector" class="bg-slate-800 border border-slate-700 text-cyan-200 text-xs rounded-lg px-2 py-1 w-full truncate focus:outline-none focus:border-cyan-400 cursor-pointer">
         <option value="" disabled selected>搜尋結構檔案中...</option>
       </select>
     </div>
 
-    <button id="btn-reset-view" title="重設整體視角 (R)" class="bg-slate-900/90 backdrop-blur-md border border-slate-700/80 hover:bg-slate-800 text-slate-300 hover:text-white p-2 rounded-xl text-xs pointer-events-auto transition shadow-lg shrink-0">
-      <i data-lucide="maximize" class="w-4 h-4"></i>
-    </button>
+    <!-- 右側樣式與重設視角按鈕 -->
+    <div class="flex items-center space-x-1.5 pointer-events-auto shrink-0">
+      <button id="btn-toggle-rep" title="樣式與配色" class="vmd-panel hover:bg-slate-800 text-slate-300 hover:text-cyan-300 p-2 sm:px-3 sm:py-2 rounded-xl text-xs font-medium flex items-center space-x-1.5 transition shadow-lg">
+        <i data-lucide="palette" class="w-4 h-4"></i>
+        <span class="hidden sm:inline">樣式</span>
+      </button>
+
+      <button id="btn-reset-view" title="重設整體視角 (R)" class="vmd-panel hover:bg-slate-800 text-slate-300 hover:text-white p-2 rounded-xl text-xs transition shadow-lg shrink-0">
+        <i data-lucide="maximize" class="w-4 h-4"></i>
+      </button>
+    </div>
   </header>
+
+  <!-- 樣式設定面板 -->
+  <div id="rep-modal" class="hidden absolute top-14 right-3 z-30 w-80 max-w-[calc(100vw-1.5rem)] vmd-panel rounded-2xl p-3.5 sm:p-4 shadow-2xl transition-all">
+    <div class="flex items-center justify-between pb-2.5 border-b border-slate-700/60 mb-2.5">
+      <div class="flex items-center space-x-2">
+        <i data-lucide="sliders" class="w-4 h-4 text-cyan-400"></i>
+        <h3 class="text-xs sm:text-sm font-semibold text-slate-100">分子樣式設定</h3>
+      </div>
+      <button id="btn-close-rep" class="text-slate-400 hover:text-white">
+        <i data-lucide="x" class="w-4 h-4"></i>
+      </button>
+    </div>
+
+    <!-- 蛋白質樣式與配色 -->
+    <div class="p-2.5 bg-slate-900/60 rounded-xl border border-slate-800">
+      <div class="text-xs font-mono-vmd text-cyan-400 font-bold mb-1.5">蛋白質 (Protein)</div>
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="block text-[11px] text-slate-400 mb-1">樣式</label>
+          <select id="protein-style-select" class="w-full bg-slate-800 border border-slate-700 text-slate-200 text-xs rounded-lg px-2 py-1 focus:outline-none">
+            <option value="cartoon" selected>Cartoon 卡通</option>
+            <option value="licorice">Licorice 棒狀</option>
+            <option value="surface">Surface 表面</option>
+          </select>
+        </div>
+        <div>
+          <label class="block text-[11px] text-slate-400 mb-1">顏色</label>
+          <select id="protein-color-select" class="w-full bg-slate-800 border border-slate-700 text-slate-200 text-xs rounded-lg px-2 py-1 focus:outline-none">
+            <option value="pymol_ss" selected>二級結構（Helix 紅 / Sheet 黃 / Loop 綠）</option>
+            <option value="element">Element CPK</option>
+            <option value="residueindex">漸層彩虹 (Rainbow)</option>
+            <option value="#38bdf8">青藍 (Cyan)</option>
+            <option value="#ef4444">紅色 (Red)</option>
+            <option value="#22c55e">綠色 (Green)</option>
+            <option value="#eab308">黃色 (Yellow)</option>
+          </select>
+        </div>
+
+        <!-- Surface 透明度滑桿 (僅在選擇 Surface 時顯示) -->
+        <div id="surface-opacity-row" class="hidden col-span-2 pt-1 border-t border-slate-800/80">
+          <div class="flex items-center justify-between text-[11px] text-slate-400 mb-1">
+            <span>表面不透明度 (方便觀察口袋內小分子)</span>
+            <span id="surface-opacity-val" class="font-mono-vmd text-cyan-300">85%</span>
+          </div>
+          <input id="surface-opacity-slider" type="range" min="0.2" max="1" step="0.05" value="0.85" class="w-full h-1.5 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-cyan-400">
+        </div>
+
+        <div class="col-span-2 pt-1 border-t border-slate-800/80">
+          <label class="block text-[11px] text-slate-400 mb-1">二級結構判定</label>
+          <select id="ss-mode-select" class="w-full bg-slate-800 border border-slate-700 text-slate-200 text-xs rounded-lg px-2 py-1 focus:outline-none">
+            <option value="dssp" selected>重新計算 (Kabsch-Sander DSSP)</option>
+            <option value="file">使用檔案原本判定</option>
+          </select>
+          <label class="flex items-center gap-1.5 mt-2 text-[11px] text-slate-300 cursor-pointer">
+            <input type="checkbox" id="arrow-toggle" checked class="accent-cyan-400"> β 股末端顯示箭頭
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <!-- 小分子狀態提示 -->
+    <div class="mt-2.5 px-2.5 py-2 bg-slate-900/40 rounded-xl border border-slate-800/80 flex items-center justify-between text-[11px]">
+      <span class="text-slate-400">小分子 (Compound / Ligand)</span>
+      <span class="font-mono-vmd text-emerald-400 font-semibold">固定 Stick (CPK)</span>
+    </div>
+  </div>
 
   <!-- 讀取狀態遮罩 -->
   <div id="loading-overlay" class="absolute inset-0 z-50 bg-black/60 backdrop-blur-sm flex flex-col items-center justify-center transition-opacity duration-200 pointer-events-none">
     <div class="bg-slate-900 border border-cyan-500/40 rounded-2xl p-5 flex flex-col items-center space-y-2.5 shadow-2xl">
       <div class="w-8 h-8 border-3 border-cyan-500/30 border-t-cyan-400 rounded-full animate-spin"></div>
-      <div class="text-xs font-mono text-cyan-300 font-bold" id="loading-text">載入結構中...</div>
+      <div class="text-xs font-mono-vmd text-cyan-300 font-bold" id="loading-text">載入結構中...</div>
     </div>
   </div>
 
@@ -56,8 +157,14 @@
     const appState = {
       stage: null,
       component: null,
+      protStyle: 'cartoon',
+      protColor: 'pymol_ss',
+      surfaceOpacity: 0.85,
+      ssMode: 'dssp',
+      arrowsOn: true,
       origSS: null,
-      ssSchemeIds: null
+      ssSchemeIds: null,
+      strandT: new Map()
     };
 
     lucide.createIcons();
@@ -66,7 +173,17 @@
       fileSelector: document.getElementById('file-selector'),
       loadingOverlay: document.getElementById('loading-overlay'),
       loadingText: document.getElementById('loading-text'),
-      btnResetView: document.getElementById('btn-reset-view')
+      btnResetView: document.getElementById('btn-reset-view'),
+      btnToggleRep: document.getElementById('btn-toggle-rep'),
+      repModal: document.getElementById('rep-modal'),
+      btnCloseRep: document.getElementById('btn-close-rep'),
+      proteinStyleSelect: document.getElementById('protein-style-select'),
+      proteinColorSelect: document.getElementById('protein-color-select'),
+      surfaceOpacityRow: document.getElementById('surface-opacity-row'),
+      surfaceOpacitySlider: document.getElementById('surface-opacity-slider'),
+      surfaceOpacityVal: document.getElementById('surface-opacity-val'),
+      ssModeSelect: document.getElementById('ss-mode-select'),
+      arrowToggle: document.getElementById('arrow-toggle')
     };
 
     function showLoading(text) {
@@ -78,14 +195,32 @@
       dom.loadingOverlay.classList.add('opacity-0', 'pointer-events-none');
     }
 
-    // 仿造 PyMOL 風格配色方案
+    function getColorParams(colorVal) {
+      if (!colorVal) return { color: '#38bdf8' };
+      if (colorVal.startsWith('#')) return { color: colorVal };
+      if (appState.ssSchemeIds && appState.ssSchemeIds[colorVal]) {
+        return { colorScheme: appState.ssSchemeIds[colorVal] };
+      }
+      return { colorScheme: colorVal };
+    }
+
+    // PyMOL 風格二級結構配色方案
     function registerCustomColorSchemes() {
+      const rgb = c => [(c >> 16) & 255, (c >> 8) & 255, c & 255];
+      const toInt = v => (Math.round(v[0]) << 16) | (Math.round(v[1]) << 8) | Math.round(v[2]);
+
       const makeSS = (helix, sheet, loop) => {
+        const light = rgb(sheet).map(v => v + (255 - v) * 0.65);
+        const dark = rgb(sheet).map(v => v * 0.78);
         return function () {
           this.atomColor = function (atom) {
             const ss = atom.sstruc;
             if (ss === 'h' || ss === 'g' || ss === 'i') return helix;
-            if (ss === 'e' || ss === 'b') return sheet;
+            if (ss === 'e' || ss === 'b') {
+              const t = appState.arrowsOn ? undefined : appState.strandT.get(atom.residueIndex);
+              if (t === undefined) return sheet;
+              return toInt(light.map((l, k) => l + (dark[k] - l) * t));
+            }
             return loop;
           };
         };
@@ -96,7 +231,30 @@
       };
     }
 
-    // 仿造 β-sheet 末端立體箭頭修補
+    function computeStrandEnds() {
+      if (!appState.component) return;
+      const st = appState.component.structure;
+      const map = new Map();
+      let run = [];
+      let prevChain = -1, prevIdx = -2;
+      const flush = () => {
+        if (run.length >= 2) run.forEach((idx, k) => map.set(idx, k / (run.length - 1)));
+        run = [];
+      };
+      st.eachResidue(r => {
+        if (!r.isProtein()) return;
+        const isE = (r.sstruc === 'e' || r.sstruc === 'b');
+        const cont = r.chainIndex === prevChain && r.index === prevIdx + 1;
+        if (!isE || !cont) flush();
+        if (isE) run.push(r.index);
+        prevChain = r.chainIndex;
+        prevIdx = r.index;
+      });
+      flush();
+      appState.strandT = map;
+    }
+
+    // β-sheet 末端立體箭頭修補
     function installArrowPatch() {
       try {
         const Cart = NGL.RepresentationRegistry.get('cartoon');
@@ -107,7 +265,7 @@
           const origSize = spline.getSubdividedSize;
           spline.getSubdividedSize = function (params) {
             const out = origSize.call(this, params);
-            if (!polymer.isProtein()) return out;
+            if (!appState.arrowsOn || !polymer.isProtein()) return out;
             try {
               const size = out.size, m = this.subdiv, n = polymer.residueCount;
               const st = polymer.structure, rp = st.getResidueProxy();
@@ -115,8 +273,14 @@
               let runStart = -1;
               for (let r = 0; r <= n; r++) {
                 let isE = false;
-                if (r < n) { rp.index = polymer.residueIndexStart + r; isE = (rp.sstruc === 'e' || rp.sstruc === 'b'); }
-                if (isE) { if (runStart < 0) runStart = r; continue; }
+                if (r < n) {
+                  rp.index = polymer.residueIndexStart + r;
+                  isE = (rp.sstruc === 'e' || rp.sstruc === 'b');
+                }
+                if (isE) {
+                  if (runStart < 0) runStart = r;
+                  continue;
+                }
                 if (runStart >= 0) {
                   const b = r - 1;
                   if (b - runStart >= 1) {
@@ -242,6 +406,11 @@
       const store = st.residueStore;
       if (!store || !store.sstruc) return;
       if (!appState.origSS) appState.origSS = new Uint8Array(store.sstruc);
+      if (appState.ssMode === 'file') {
+        store.sstruc.set(appState.origSS);
+        computeStrandEnds();
+        return;
+      }
       try {
         const result = computeDSSP(st);
         st.eachResidue(r => { if (r.isProtein()) store.sstruc[r.index] = 'c'.charCodeAt(0); });
@@ -249,37 +418,55 @@
       } catch (e) {
         store.sstruc.set(appState.origSS);
       }
+      computeStrandEnds();
     }
 
-    // 套用所有表示法（支援所有鋅離子）
+    // 套用所有表示法（蛋白質可切換樣式，小分子保持 Stick）
     function applyAllRepresentations() {
       if (!appState.component) return;
       appState.component.removeAllRepresentations();
 
-      // 1. 蛋白質主體 (PyMOL SS 配色)
-      appState.component.addRepresentation('cartoon', {
-        sele: 'protein and not hydrogen and not (_ZN or :ZN or [ZN] or zinc)',
-        colorScheme: appState.ssSchemeIds.pymol_ss,
-        aspectRatio: 5,
-        subdiv: 12,
-        radialSegments: 20,
-        capped: true,
-        smoothSheet: true
+      const pRep = appState.protStyle;
+      const pColorParams = getColorParams(appState.protColor);
+      const protSele = 'protein and not hydrogen and not (_ZN or :ZN or [ZN] or zinc)';
+
+      // 1. 蛋白質主體 (Cartoon / Licorice / Surface)
+      if (pRep === 'cartoon') {
+        appState.component.addRepresentation('cartoon', {
+          sele: protSele,
+          ...pColorParams,
+          aspectRatio: 5,
+          subdiv: 12,
+          radialSegments: 20,
+          capped: true,
+          smoothSheet: true
+        });
+      } else if (pRep === 'licorice') {
+        appState.component.addRepresentation('licorice', {
+          sele: protSele,
+          ...pColorParams,
+          radius: 0.2,
+          multipleBond: 'off'
+        });
+      } else if (pRep === 'surface') {
+        appState.component.addRepresentation('surface', {
+          sele: protSele,
+          ...pColorParams,
+          surfaceType: 'ms',
+          opacity: appState.surfaceOpacity,
+          side: 'front'
+        });
+      }
+
+      // 2. 小分子 (Compound / Ligand)：排除蛋白質、水、離子與核酸後，固定保持 Stick (Licorice) 狀態
+      appState.component.addRepresentation('licorice', {
+        sele: 'not protein and not nucleic and not water and not ion and not hydrogen and not (_ZN or :ZN or [ZN] or zinc)',
+        colorScheme: 'element',
+        radius: 0.25,
+        multipleBond: 'symmetric'
       });
 
-      // 2. DNA 雙螺旋
-      appState.component.addRepresentation('cartoon', {
-        sele: 'nucleic and not protein and not hydrogen and not (_ZN or :ZN or [ZN] or zinc)',
-        color: '#7dd3fc',
-        radiusType: 'size',
-        radiusSize: 0.6,
-        aspectRatio: 4,
-        tension: 0.3,
-        smoothSheet: false,
-        subdiv: 12
-      });
-
-      // 3. 所有鋅離子
+      // 3. 鋅離子 (若結構內有 Zn)
       appState.component.addRepresentation('spacefill', {
         sele: '_ZN or :ZN or [ZN] or zinc',
         color: '#94a3b8',
@@ -305,10 +492,7 @@
           if (rn === 'HIE' || rn === 'HID' || rn === 'HIP') r.resname = 'HIS';
         });
 
-        // 重新計算 DSSP 二級結構
         applySecondaryStructure();
-
-        // 建立初始表示法
         applyAllRepresentations();
 
         comp.autoView(500);
@@ -369,13 +553,52 @@
         if (appState.component) appState.component.autoView(500);
       });
 
+      dom.btnToggleRep.addEventListener('click', () => {
+        dom.repModal.classList.toggle('hidden');
+      });
+
+      dom.btnCloseRep.addEventListener('click', () => {
+        dom.repModal.classList.add('hidden');
+      });
+
+      dom.proteinStyleSelect.addEventListener('change', (e) => {
+        appState.protStyle = e.target.value;
+        if (appState.protStyle === 'surface') {
+          dom.surfaceOpacityRow.classList.remove('hidden');
+        } else {
+          dom.surfaceOpacityRow.classList.add('hidden');
+        }
+        applyAllRepresentations();
+      });
+
+      dom.surfaceOpacitySlider.addEventListener('input', (e) => {
+        appState.surfaceOpacity = parseFloat(e.target.value);
+        dom.surfaceOpacityVal.textContent = `${Math.round(appState.surfaceOpacity * 100)}%`;
+        applyAllRepresentations();
+      });
+
+      dom.proteinColorSelect.addEventListener('change', (e) => {
+        appState.protColor = e.target.value;
+        applyAllRepresentations();
+      });
+
+      dom.ssModeSelect.addEventListener('change', (e) => {
+        appState.ssMode = e.target.value;
+        applySecondaryStructure();
+        applyAllRepresentations();
+      });
+
+      dom.arrowToggle.addEventListener('change', (e) => {
+        appState.arrowsOn = e.target.checked;
+        applyAllRepresentations();
+      });
+
       window.addEventListener('keydown', (e) => {
         if (['INPUT', 'SELECT'].includes(e.target.tagName)) return;
         if (e.key === 'r' || e.key === 'R') dom.btnResetView.click();
       });
     }
 
-    // 初始化 Stage 與光影參數
     window.addEventListener('load', () => {
       registerCustomColorSchemes();
       installArrowPatch();
