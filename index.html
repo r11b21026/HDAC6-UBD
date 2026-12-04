@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>3D 分子結構檢視器</title>
+  <!-- Tailwind CSS & Lucide Icons -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <!-- NGL Viewer WebGL 引擎 -->
+  <script src="https://cdn.jsdelivr.net/npm/ngl@2.0.0-dev.37/dist/ngl.js"></script>
+
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #0b0f19;
+      color: #e2e8f0;
+      user-select: none;
+      touch-action: none;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+  </style>
+</head>
+<body class="w-screen h-screen relative bg-[#0b0f19]">
+
+  <!-- 3D 渲染視窗 -->
+  <div id="viewport" class="w-full h-full absolute inset-0 cursor-grab active:cursor-grabbing"></div>
+
+  <!-- 頂部結構選單與重設視角 -->
+  <header class="absolute top-3 left-3 right-3 z-20 flex items-center justify-between pointer-events-none">
+    <div class="bg-slate-900/90 backdrop-blur-md border border-slate-700/80 rounded-xl px-3 py-1.5 flex items-center space-x-2 pointer-events-auto shadow-lg max-w-sm w-full">
+      <i data-lucide="file" class="w-4 h-4 text-cyan-400 shrink-0"></i>
+      <select id="file-selector" class="bg-slate-800 border border-slate-700 text-cyan-200 text-xs rounded-lg px-2 py-1 w-full truncate focus:outline-none">
+        <option value="" disabled selected>搜尋結構檔案中...</option>
+      </select>
+    </div>
+
+    <button id="btn-reset-view" title="重設整體視角 (R)" class="bg-slate-900/90 backdrop-blur-md border border-slate-700/80 hover:bg-slate-800 text-slate-300 hover:text-white p-2 rounded-xl text-xs pointer-events-auto transition shadow-lg shrink-0">
+      <i data-lucide="maximize" class="w-4 h-4"></i>
+    </button>
+  </header>
+
+  <!-- 讀取狀態遮罩 -->
+  <div id="loading-overlay" class="absolute inset-0 z-50 bg-black/60 backdrop-blur-sm flex flex-col items-center justify-center transition-opacity duration-200 pointer-events-none">
+    <div class="bg-slate-900 border border-cyan-500/40 rounded-2xl p-5 flex flex-col items-center space-y-2.5 shadow-2xl">
+      <div class="w-8 h-8 border-3 border-cyan-500/30 border-t-cyan-400 rounded-full animate-spin"></div>
+      <div class="text-xs font-mono text-cyan-300 font-bold" id="loading-text">載入結構中...</div>
+    </div>
+  </div>
+
+  <script>
+    const appState = {
+      stage: null,
+      component: null,
+      origSS: null,
+      ssSchemeIds: null
+    };
+
+    lucide.createIcons();
+
+    const dom = {
+      fileSelector: document.getElementById('file-selector'),
+      loadingOverlay: document.getElementById('loading-overlay'),
+      loadingText: document.getElementById('loading-text'),
+      btnResetView: document.getElementById('btn-reset-view')
+    };
+
+    function showLoading(text) {
+      dom.loadingText.textContent = text;
+      dom.loadingOverlay.classList.remove('opacity-0', 'pointer-events-none');
+    }
+
+    function hideLoading() {
+      dom.loadingOverlay.classList.add('opacity-0', 'pointer-events-none');
+    }
+
+    // 仿造 PyMOL 風格配色方案
+    function registerCustomColorSchemes() {
+      const makeSS = (helix, sheet, loop) => {
+        return function () {
+          this.atomColor = function (atom) {
+            const ss = atom.sstruc;
+            if (ss === 'h' || ss === 'g' || ss === 'i') return helix;
+            if (ss === 'e' || ss === 'b') return sheet;
+            return loop;
+          };
+        };
+      };
+
+      appState.ssSchemeIds = {
+        pymol_ss: NGL.ColormakerRegistry.addScheme(makeSS(0xFF0000, 0xFFFF00, 0x00E000), 'pymol_ss')
+      };
+    }
+
+    // 仿造 β-sheet 末端立體箭頭修補
+    function installArrowPatch() {
+      try {
+        const Cart = NGL.RepresentationRegistry.get('cartoon');
+        if (!Cart || Cart.prototype.__arrowPatched) return;
+        const origGetSpline = Cart.prototype.getSpline;
+        Cart.prototype.getSpline = function (polymer) {
+          const spline = origGetSpline.call(this, polymer);
+          const origSize = spline.getSubdividedSize;
+          spline.getSubdividedSize = function (params) {
+            const out = origSize.call(this, params);
+            if (!polymer.isProtein()) return out;
+            try {
+              const size = out.size, m = this.subdiv, n = polymer.residueCount;
+              const st = polymer.structure, rp = st.getResidueProxy();
+              const HEAD = 1.8;
+              let runStart = -1;
+              for (let r = 0; r <= n; r++) {
+                let isE = false;
+                if (r < n) { rp.index = polymer.residueIndexStart + r; isE = (rp.sstruc === 'e' || rp.sstruc === 'b'); }
+                if (isE) { if (runStart < 0) runStart = r; continue; }
+                if (runStart >= 0) {
+                  const b = r - 1;
+                  if (b - runStart >= 1) {
+                    const i0 = (b - 1) * m + Math.floor(m / 2);
+                    const i1 = Math.min(size.length - 1, b * m + Math.floor(m / 2));
+                    const S = size[b * m] * HEAD;
+                    const tipRef = (b + 1) * m < size.length ? size[Math.min(size.length - 1, (b + 1) * m)] : size[b * m] * 0.1;
+                    const tip = Math.min(tipRef, S * 0.3);
+                    for (let i = i0; i <= i1; i++) size[i] = S + (tip - S) * ((i - i0) / Math.max(1, i1 - i0));
+                  }
+                  runStart = -1;
+                }
+              }
+            } catch (e) { console.warn('箭頭修補失敗', e); }
+            return out;
+          };
+          return spline;
+        };
+        Cart.prototype.__arrowPatched = true;
+      } catch (e) { console.warn('無法安裝箭頭修補', e); }
+    }
+
+    // Kabsch-Sander DSSP 二級結構判定
+    function computeDSSP(structure) {
+      const R = [];
+      structure.eachResidue(r => {
+        if (!r.isProtein()) return;
+        const at = {};
+        r.eachAtom(a => {
+          const n = a.atomname.trim();
+          if (n === 'N' || n === 'CA' || n === 'C' || n === 'O') at[n] = [a.x, a.y, a.z];
+        });
+        if (at.N && at.CA && at.C && at.O) {
+          R.push({ index: r.index, chain: r.chainIndex, pro: (r.resname || '').trim().toUpperCase() === 'PRO', ...at });
+        }
+      });
+      const n = R.length;
+      const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+
+      const link = new Array(n).fill(false);
+      for (let i = 0; i < n - 1; i++) {
+        link[i] = R[i].chain === R[i + 1].chain && dist(R[i].C, R[i + 1].N) < 2.5;
+      }
+      const contiguous = (a, b) => {
+        if (a < 0 || b >= n) return false;
+        for (let k = a; k < b; k++) if (!link[k]) return false;
+        return true;
+      };
+
+      for (let i = 1; i < n; i++) {
+        if (!link[i - 1] || R[i].pro) continue;
+        const c = R[i - 1].C, o = R[i - 1].O;
+        const dx = c[0] - o[0], dy = c[1] - o[1], dz = c[2] - o[2];
+        const l = Math.hypot(dx, dy, dz) || 1;
+        R[i].H = [R[i].N[0] + dx / l, R[i].N[1] + dy / l, R[i].N[2] + dz / l];
+      }
+
+      const acc = Array.from({ length: n }, () => new Set());
+      for (let d = 0; d < n; d++) {
+        if (!R[d].H) continue;
+        for (let a = 0; a < n; a++) {
+          if (Math.abs(a - d) < 2) continue;
+          if (dist(R[d].CA, R[a].CA) > 9.0) continue;
+          const rON = dist(R[a].O, R[d].N), rCH = dist(R[a].C, R[d].H);
+          const rOH = dist(R[a].O, R[d].H), rCN = dist(R[a].C, R[d].N);
+          const E = 0.084 * 332 * (1 / rON + 1 / rCH - 1 / rOH - 1 / rCN);
+          if (E < -0.5) acc[d].add(a);
+        }
+      }
+      const hb = (a, d) => a >= 0 && d >= 0 && a < n && d < n && acc[d].has(a);
+
+      const ss = new Array(n).fill('c');
+
+      const markHelix = (turn, ch) => {
+        const t = new Array(n).fill(false);
+        for (let i = 0; i + turn < n; i++) t[i] = contiguous(i, i + turn) && hb(i, i + turn);
+        for (let i = 1; i + turn < n; i++) {
+          if (t[i - 1] && t[i]) for (let k = i; k < i + turn; k++) ss[k] = ch;
+        }
+      };
+      markHelix(5, 'i');
+      markHelix(3, 'g');
+
+      const E = new Array(n).fill(false);
+      const bridges = [];
+      for (let i = 1; i < n - 1; i++) {
+        if (!contiguous(i - 1, i + 1)) continue;
+        for (let j = i + 3; j < n - 1; j++) {
+          if (!contiguous(j - 1, j + 1)) continue;
+          if (dist(R[i].CA, R[j].CA) > 8.0) continue;
+          const par = (hb(i - 1, j) && hb(j, i + 1)) || (hb(j - 1, i) && hb(i, j + 1));
+          const anti = (hb(i, j) && hb(j, i)) || (hb(i - 1, j + 1) && hb(j - 1, i + 1));
+          if (par) bridges.push([i, j, 'p']);
+          if (anti) bridges.push([i, j, 'a']);
+        }
+      }
+      const bset = new Set(bridges.map(b => b.join(',')));
+      bridges.forEach(([i, j, t]) => {
+        const nj = t === 'p' ? j + 1 : j - 1;
+        if (bset.has([i + 1, nj, t].join(',')) || bset.has([i - 1, t === 'p' ? j - 1 : j + 1, t].join(','))) {
+          E[i] = E[j] = true;
+        }
+      });
+      for (let i = 1; i < n - 1; i++) if (!E[i] && E[i - 1] && E[i + 1] && link[i - 1] && link[i]) E[i] = true;
+      for (let i = 0; i < n; i++) if (E[i]) ss[i] = 'e';
+
+      markHelix(4, 'h');
+
+      const tri = ss.map(c => (c === 'h' || c === 'g' || c === 'i') ? 'h' : (c === 'e' ? 'e' : 'c'));
+      const minLen = { h: 4, e: 2 };
+      for (let i = 0; i < n;) {
+        let j = i;
+        while (j < n && tri[j] === tri[i] && (j === i || link[j - 1])) j++;
+        if (tri[i] !== 'c' && (j - i) < minLen[tri[i]]) for (let k = i; k < j; k++) tri[k] = 'c';
+        i = j;
+      }
+      return R.map((r, k) => ({ index: r.index, ss: tri[k] }));
+    }
+
+    function applySecondaryStructure() {
+      if (!appState.component) return;
+      const st = appState.component.structure;
+      const store = st.residueStore;
+      if (!store || !store.sstruc) return;
+      if (!appState.origSS) appState.origSS = new Uint8Array(store.sstruc);
+      try {
+        const result = computeDSSP(st);
+        st.eachResidue(r => { if (r.isProtein()) store.sstruc[r.index] = 'c'.charCodeAt(0); });
+        result.forEach(({ index, ss }) => { store.sstruc[index] = ss.charCodeAt(0); });
+      } catch (e) {
+        store.sstruc.set(appState.origSS);
+      }
+    }
+
+    // 套用所有表示法（支援所有鋅離子）
+    function applyAllRepresentations() {
+      if (!appState.component) return;
+      appState.component.removeAllRepresentations();
+
+      // 1. 蛋白質主體 (PyMOL SS 配色)
+      appState.component.addRepresentation('cartoon', {
+        sele: 'protein and not hydrogen and not (_ZN or :ZN or [ZN] or zinc)',
+        colorScheme: appState.ssSchemeIds.pymol_ss,
+        aspectRatio: 5,
+        subdiv: 12,
+        radialSegments: 20,
+        capped: true,
+        smoothSheet: true
+      });
+
+      // 2. DNA 雙螺旋
+      appState.component.addRepresentation('cartoon', {
+        sele: 'nucleic and not protein and not hydrogen and not (_ZN or :ZN or [ZN] or zinc)',
+        color: '#7dd3fc',
+        radiusType: 'size',
+        radiusSize: 0.6,
+        aspectRatio: 4,
+        tension: 0.3,
+        smoothSheet: false,
+        subdiv: 12
+      });
+
+      // 3. 所有鋅離子
+      appState.component.addRepresentation('spacefill', {
+        sele: '_ZN or :ZN or [ZN] or zinc',
+        color: '#94a3b8',
+        scale: 0.35
+      });
+    }
+
+    async function loadPdbFile(url) {
+      showLoading(`載入結構中: ${url}`);
+
+      try {
+        appState.stage.removeAllComponents();
+
+        const comp = await appState.stage.loadFile(url, {
+          defaultRepresentation: false
+        });
+        appState.component = comp;
+        appState.origSS = null;
+
+        comp.structure.eachResidue(r => {
+          const rn = (r.resname || '').trim().toUpperCase();
+          if (rn === 'CYM') r.resname = 'CYS';
+          if (rn === 'HIE' || rn === 'HID' || rn === 'HIP') r.resname = 'HIS';
+        });
+
+        // 重新計算 DSSP 二級結構
+        applySecondaryStructure();
+
+        // 建立初始表示法
+        applyAllRepresentations();
+
+        comp.autoView(500);
+      } catch (err) {
+        console.error('載入失敗:', err);
+        alert('檔案載入失敗，請確認該檔案是否存在於專案中。');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    async function scanFolderFiles() {
+      const urlParams = new URLSearchParams(window.location.search);
+      const specifiedFile = urlParams.get('file') || urlParams.get('pdb');
+      if (specifiedFile) {
+        dom.fileSelector.innerHTML = `<option value="${specifiedFile}">${specifiedFile}</option>`;
+        loadPdbFile(specifiedFile);
+        return;
+      }
+
+      const hostname = window.location.hostname;
+      const pathname = window.location.pathname.replace(/^\/|\/$/g, '');
+      let found = [];
+
+      if (hostname.endsWith('github.io') && pathname) {
+        const owner = hostname.split('.')[0];
+        const repo = pathname.split('/')[0];
+        try {
+          const res = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents`);
+          if (res.ok) {
+            const data = await res.json();
+            found = data
+              .filter(item => item.type === 'file' && (item.name.endsWith('.pdb') || item.name.endsWith('.pdb.gz')))
+              .map(item => item.name);
+          }
+        } catch (e) {}
+      }
+
+      dom.fileSelector.innerHTML = '';
+      if (found.length > 0) {
+        found.forEach(name => {
+          const opt = document.createElement('option');
+          opt.value = name;
+          opt.textContent = name;
+          dom.fileSelector.appendChild(opt);
+        });
+        loadPdbFile(found[0]);
+      } else {
+        dom.fileSelector.innerHTML = '<option value="" disabled selected>未偵測到結構檔案 (可加 ?file=檔名.pdb)</option>';
+        hideLoading();
+      }
+    }
+
+    function initEvents() {
+      dom.fileSelector.addEventListener('change', (e) => loadPdbFile(e.target.value));
+
+      dom.btnResetView.addEventListener('click', () => {
+        if (appState.component) appState.component.autoView(500);
+      });
+
+      window.addEventListener('keydown', (e) => {
+        if (['INPUT', 'SELECT'].includes(e.target.tagName)) return;
+        if (e.key === 'r' || e.key === 'R') dom.btnResetView.click();
+      });
+    }
+
+    // 初始化 Stage 與光影參數
+    window.addEventListener('load', () => {
+      registerCustomColorSchemes();
+      installArrowPatch();
+
+      appState.stage = new NGL.Stage('viewport', {
+        backgroundColor: '#0b0f19',
+        cameraType: 'perspective',
+        ambientColor: 0xffffff,
+        ambientIntensity: 0.55,
+        lightColor: 0xffffff,
+        lightIntensity: 0.95,
+        clipNear: 0,
+        clipFar: 100,
+        fogNear: 100,
+        fogFar: 100,
+        sampleLevel: 0
+      });
+
+      window.addEventListener('resize', () => appState.stage.handleResize());
+      initEvents();
+      scanFolderFiles();
+    });
+  </script>
+</body>
+</html>
